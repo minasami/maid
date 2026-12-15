@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { neonAuthConfigured } from '@/lib/auth/server';
+import { cognitoConfig } from '@/lib/cognitoStaffAuth';
 import { getAllowedStaffEmails } from '@/lib/staffAccess';
-import { GoogleSignInButton } from './GoogleSignInButton';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,6 +16,7 @@ export default function SignInPage({
   searchParams: { next?: string; error?: string };
 }) {
   const neonOk = neonAuthConfigured();
+  const cognitoReady = cognitoConfig().configured;
   const allowlist = getAllowedStaffEmails();
   const nextPath = searchParams.next || '/admin';
 
@@ -140,13 +141,13 @@ export default function SignInPage({
           </div>
         )}
 
-        {neonOk && (
+        {cognitoReady && (
           <div
             className="rounded-2xl border p-6 shadow-sm space-y-4 aid-rise"
             style={{ background: 'var(--aid-surface)', borderColor: 'var(--aid-line)' }}
           >
             <div className="space-y-1">
-              <p className="text-sm font-semibold">Continue with Google</p>
+              <p className="text-sm font-semibold">Continue with MedS Hub sign-in</p>
               <p className="text-xs leading-relaxed" style={{ color: 'var(--aid-muted)' }}>
                 Use a staff allowlist email
                 {allowlist.length > 0 ? (
@@ -158,7 +159,15 @@ export default function SignInPage({
                 , or an invited organization member. Access is org-scoped after sign-in.
               </p>
             </div>
-            <GoogleSignInButton nextPath={nextPath} />
+            {/* MedS Hub Cognito replaces the Neon Auth Google button. The gate after
+                sign-in is unchanged: allowlist, staff role, or org membership. */}
+            <a
+              href={`/api/auth/cognito/start?next=${encodeURIComponent(nextPath)}`}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-white"
+              style={{ background: 'var(--aid-emerald)' }}
+            >
+              Continue with MedS Hub
+            </a>
             {searchParams.error && (
               <p
                 className="text-xs text-red-700 bg-red-50 border border-red-100 rounded-xl px-3 py-2"
