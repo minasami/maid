@@ -1,6 +1,5 @@
 import Link from 'next/link';
 import { Suspense } from 'react';
-import { neonAuthConfigured } from '@/lib/auth/server';
 import { getAllowedStaffEmails } from '@/lib/staffAccess';
 import { featureFlagsStatus } from '@/lib/featureFlags';
 import { AdminPanelClient } from './AdminPanelClient';
@@ -23,7 +22,8 @@ const OPS_PATH = [
 ] as const;
 
 export default function AdminPage() {
-  const neonOk = neonAuthConfigured();
+  // Staff sign-in is MedS Hub Cognito now; the prop keeps AdminPanelClient's shape.
+  const neonOk = true;
   const allowlist = getAllowedStaffEmails();
   const flags = featureFlagsStatus();
 
