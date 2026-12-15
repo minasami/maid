@@ -1,5 +1,4 @@
 import Link from 'next/link';
-import { neonAuthConfigured } from '@/lib/auth/server';
 import { cognitoConfig } from '@/lib/cognitoStaffAuth';
 import { getAllowedStaffEmails } from '@/lib/staffAccess';
 
@@ -15,7 +14,6 @@ export default function SignInPage({
 }: {
   searchParams: { next?: string; error?: string };
 }) {
-  const neonOk = neonAuthConfigured();
   const cognitoReady = cognitoConfig().configured;
   const allowlist = getAllowedStaffEmails();
   const nextPath = searchParams.next || '/admin';
@@ -97,40 +95,7 @@ export default function SignInPage({
           </ul>
         </section>
 
-        {!neonOk && (
-          <div
-            className="rounded-2xl border border-amber-200 bg-amber-50/95 p-5 text-sm space-y-3 shadow-sm"
-            role="alert"
-          >
-            <p className="font-semibold text-amber-950">Google Auth not configured</p>
-            <ol className="list-decimal list-inside space-y-1.5 text-amber-950/90 text-xs leading-relaxed">
-              <li>
-                Neon console → project → <strong>Auth</strong> → Enable
-              </li>
-              <li>
-                Enable <strong>Google</strong> OAuth
-              </li>
-              <li>
-                Vercel:{' '}
-                <code className="bg-white/80 px-1 rounded">NEON_AUTH_BASE_URL</code>,{' '}
-                <code className="bg-white/80 px-1 rounded">NEON_AUTH_COOKIE_SECRET</code>,{' '}
-                <code className="bg-white/80 px-1 rounded">NEXT_PUBLIC_NEON_AUTH_URL</code>
-              </li>
-              <li>
-                <code className="bg-white/80 px-1 rounded">OPS_ALLOWED_EMAILS</code> or org membership
-              </li>
-              <li>Redeploy</li>
-            </ol>
-            <p className="text-xs">
-              Fallback:{' '}
-              <Link href="/?unlock=1" className="font-medium underline" style={{ color: 'var(--aid-emerald)' }}>
-                PROCESS_SECRET unlock on Home
-              </Link>
-            </p>
-          </div>
-        )}
-
-        {neonOk && allowlist.length === 0 && (
+        {allowlist.length === 0 && (
           <div className="rounded-2xl border border-amber-200 bg-amber-50/95 p-4 text-sm shadow-sm">
             <p className="font-semibold text-amber-950">Allowlist or org membership required</p>
             <p className="text-xs mt-1.5 text-amber-900 leading-relaxed">
