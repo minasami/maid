@@ -226,6 +226,7 @@ export async function matchUnlinkedLines(opts?: { limit?: number }): Promise<Mat
 
 export type RecheckOutcome = {
   ids_checked: number;
+  next_cursor: string | null;
   lines_kept: number;
   lines_unlinked: number;
   ids_missing_from_catalog: number;
@@ -239,10 +240,15 @@ export type RecheckOutcome = {
  * "ELIQUIS 5 MG" could sit on the 2.5 mg pack. A dropped id is cleared and left to be
  * matched again by the current rules, which retry straight away.
  */
-export async function recheckLinkedLines(opts?: { limit?: number }): Promise<RecheckOutcome> {
+export async function recheckLinkedLines(opts?: {
+  limit?: number;
+  after?: string | null;
+}): Promise<RecheckOutcome> {
   const limit = Math.min(Math.max(Math.trunc(opts?.limit ?? 25), 1), 100);
+  const after = opts?.after && opts.after.trim() ? opts.after.trim() : null;
   const out: RecheckOutcome = {
     ids_checked: 0,
+    next_cursor: null,
     lines_kept: 0,
     lines_unlinked: 0,
     ids_missing_from_catalog: 0,
@@ -254,10 +260,13 @@ export async function recheckLinkedLines(opts?: { limit?: number }): Promise<Rec
     `SELECT DISTINCT meddb_id
        FROM chronic_med_lines
       WHERE meddb_id IS NOT NULL
+        AND ($2::text IS NULL OR meddb_id > $2)
       ORDER BY 1
       LIMIT $1`,
-    [limit]
+    [limit, after]
   );
+  // A cursor so a caller can walk every linked id instead of rechecking the same page.
+  if (ids.rows.length === limit) out.next_cursor = ids.rows[ids.rows.length - 1].meddb_id;
 
   for (const row of ids.rows) {
     const id = row.meddb_id;
@@ -376,12 +385,18 @@ export function mergeSearchResults<T extends Record<string, unknown>>(
     items.push(row);
   };
 
-  for (const row of strong) push(row, String(row.name_en || row.name_ar || ''));
+  // Reserve a share of the list for the local database, so a strong MedS Hub set cannot
+  // crowd every priced local row out of a short picker. The remainder still fills in.
+  const reserve = Math.min(local.length, Math.max(1, Math.floor(limit / 3)));
+  const mshBudget = Math.max(0, limit - reserve);
+  for (const row of strong.slice(0, mshBudget)) push(row, String(row.name_en || row.name_ar || ''));
   for (const row of local) {
     const name = String(row.name_en || row.name_ar || '');
     push({ ...row, source: row.source || 'egyptian-drug-database' }, name);
   }
-  for (const row of weak) push(row, String(row.name_en || row.name_ar || ''));
+  for (const row of [...strong.slice(mshBudget), ...weak]) {
+    push(row, String(row.name_en || row.name_ar || ''));
+  }
 
   const capped = items.slice(0, Math.min(Math.max(limit, 1), 40));
   const hasMsh = strong.length + weak.length > 0;
