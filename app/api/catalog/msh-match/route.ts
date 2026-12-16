@@ -47,7 +47,10 @@ export async function POST(req: NextRequest) {
     }
     const action = req.nextUrl.searchParams.get('action') || 'match';
     if (action === 'recheck') {
-      const rechecked = await recheckLinkedLines({ limit: RECHECK_BATCH });
+      const rechecked = await recheckLinkedLines({
+        limit: RECHECK_BATCH,
+        after: req.nextUrl.searchParams.get('after'),
+      });
       return NextResponse.json({ ok: true, recheck: rechecked, status: await mshLinkStatus() });
     }
     if (action !== 'match') {
