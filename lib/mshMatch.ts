@@ -14,7 +14,7 @@
  */
 
 import { query } from '@/lib/db';
-import { mshSearchMedicines, type MshMedicine } from '@/lib/msh';
+import { mshGetMedicine, mshSearchMedicines, type MshMedicine } from '@/lib/msh';
 
 /** Below this the line keeps a null meddb_id and is retried after the review window. */
 export const MATCH_THRESHOLD = 0.75;
@@ -222,6 +222,175 @@ export async function matchUnlinkedLines(opts?: { limit?: number }): Promise<Mat
   }
 
   return outcome;
+}
+
+export type RecheckOutcome = {
+  ids_checked: number;
+  lines_kept: number;
+  lines_unlinked: number;
+  ids_missing_from_catalog: number;
+  failed: number;
+  samples: { name: string; catalog_name: string; score: number }[];
+};
+
+/**
+ * Re-scores lines that already carry a catalog id and drops the ones that do not hold
+ * up. This exists because an earlier tokenizer dropped single-digit strengths, so
+ * "ELIQUIS 5 MG" could sit on the 2.5 mg pack. A dropped id is cleared and left to be
+ * matched again by the current rules, which retry straight away.
+ */
+export async function recheckLinkedLines(opts?: { limit?: number }): Promise<RecheckOutcome> {
+  const limit = Math.min(Math.max(Math.trunc(opts?.limit ?? 25), 1), 100);
+  const out: RecheckOutcome = {
+    ids_checked: 0,
+    lines_kept: 0,
+    lines_unlinked: 0,
+    ids_missing_from_catalog: 0,
+    failed: 0,
+    samples: [],
+  };
+
+  const ids = await query<{ meddb_id: string }>(
+    `SELECT DISTINCT meddb_id
+       FROM chronic_med_lines
+      WHERE meddb_id IS NOT NULL
+      ORDER BY 1
+      LIMIT $1`,
+    [limit]
+  );
+
+  for (const row of ids.rows) {
+    const id = row.meddb_id;
+    out.ids_checked += 1;
+
+    const found = await mshGetMedicine(id);
+    if (!found.ok) {
+      out.failed += 1;
+      continue;
+    }
+
+    const catalogName = found.item?.name_en || found.item?.name_ar || '';
+
+    if (!found.item) {
+      // The id is not in the catalog at all: nothing can justify keeping it.
+      const cleared = await query(
+        `UPDATE chronic_med_lines
+            SET meddb_id = NULL, msh_match_confidence = 0, msh_matched_at = NULL, updated_at = now()
+          WHERE meddb_id = $1`,
+        [id]
+      );
+      out.lines_unlinked += cleared.rowCount ?? 0;
+      out.ids_missing_from_catalog += 1;
+      continue;
+    }
+
+    const lines = await query<{ id: string; name: string }>(
+      `SELECT id, COALESCE(NULLIF(trim(matched_name), ''), requested_name) AS name
+         FROM chronic_med_lines
+        WHERE meddb_id = $1`,
+      [id]
+    );
+
+    for (const line of lines.rows) {
+      const score = matchScore(line.name, catalogName);
+      if (score >= MATCH_THRESHOLD) {
+        out.lines_kept += 1;
+        continue;
+      }
+      await query(
+        `UPDATE chronic_med_lines
+            SET meddb_id = NULL, msh_match_confidence = $2, msh_matched_at = NULL, updated_at = now()
+          WHERE id = $1`,
+        [line.id, Number(score.toFixed(3))]
+      );
+      out.lines_unlinked += 1;
+      if (out.samples.length < 5) {
+        out.samples.push({
+          name: line.name,
+          catalog_name: catalogName,
+          score: Number(score.toFixed(3)),
+        });
+      }
+    }
+  }
+
+  return out;
+}
+
+
+/**
+ * Merges the two catalogs into one ranked list for the intake picker.
+ *
+ * Order: MedS Hub matches that are strong on the query first, then the local Egyptian
+ * database for whatever MedS Hub did not return, then the weaker MedS Hub matches.
+ * A local row that duplicates a strong MedS Hub row is folded into it rather than
+ * dropped, so the price and scientific name the local database carries are kept.
+ * Nothing the local database used to return disappears.
+ */
+export function mergeSearchResults<T extends Record<string, unknown>>(
+  query: string,
+  local: T[],
+  msh: MshMedicine[],
+  limit: number
+): {
+  items: Record<string, unknown>[];
+  source: 'merged' | 'msh' | 'egyptian-drug-database' | 'none';
+  counts: { msh: number; egyptian: number; strong_msh: number };
+} {
+  const keyOf = (name: string) =>
+    name
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+
+  const strong: Record<string, unknown>[] = [];
+  const weak: Record<string, unknown>[] = [];
+  for (const item of msh) {
+    const name = item.name_en || item.name_ar || '';
+    if (!name) continue;
+    const score = matchScore(query, name);
+    const row: Record<string, unknown> = {
+      ...item,
+      source: 'msh',
+      match_score: Number(score.toFixed(2)),
+    };
+    if (score >= MATCH_THRESHOLD) strong.push(row);
+    else weak.push(row);
+  }
+
+  const items: Record<string, unknown>[] = [];
+  const index = new Map<string, Record<string, unknown>>();
+  const push = (row: Record<string, unknown>, name: string) => {
+    const k = keyOf(name);
+    if (!k) return;
+    const existing = index.get(k);
+    if (existing) {
+      // Keep the first placement, fill the gaps from the duplicate.
+      for (const field of ['price_egp', 'scientific_name', 'manufacturer', 'drug_class', 'route']) {
+        if (existing[field] == null && row[field] != null) existing[field] = row[field];
+      }
+      if (existing.source !== row.source) existing.source = 'both';
+      return;
+    }
+    index.set(k, row);
+    items.push(row);
+  };
+
+  for (const row of strong) push(row, String(row.name_en || row.name_ar || ''));
+  for (const row of local) {
+    const name = String(row.name_en || row.name_ar || '');
+    push({ ...row, source: row.source || 'egyptian-drug-database' }, name);
+  }
+  for (const row of weak) push(row, String(row.name_en || row.name_ar || ''));
+
+  const capped = items.slice(0, Math.min(Math.max(limit, 1), 40));
+  const hasMsh = strong.length + weak.length > 0;
+  const hasLocal = local.length > 0;
+  return {
+    items: capped,
+    source: hasMsh && hasLocal ? 'merged' : hasMsh ? 'msh' : hasLocal ? 'egyptian-drug-database' : 'none',
+    counts: { msh: msh.length, egyptian: local.length, strong_msh: strong.length },
+  };
 }
 
 export type LinkStatus = {
