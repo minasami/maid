@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { matchUnlinkedLines, mshLinkStatus } from '@/lib/mshMatch';
+import { matchUnlinkedLines, mshLinkStatus, recheckLinkedLines } from '@/lib/mshMatch';
 import { jsonError } from '@/lib/errors';
 import { rateLimit, clientKey, rateLimitHeaders } from '@/lib/rateLimit';
 
@@ -11,12 +11,15 @@ export const maxDuration = 60;
  *
  * GET  - aggregate counts only (no patient, employee or organization data).
  * POST - matches up to 20 distinct medicine names against the MedS Hub catalog.
- *        Idempotent, writes only catalog ids onto existing lines, and is rate
- *        limited because it is reachable without a session: the scheduled cron is
- *        the normal path, this exists so a run can be nudged without waiting a day.
+ * POST ?action=recheck - re-scores up to 25 already-linked catalog ids and clears the
+ *        ones whose name no longer holds up, so a bad link cannot survive.
+ *        Both are idempotent, write only catalog ids, and are rate limited because
+ *        they are reachable without a session: the scheduled cron is the normal path,
+ *        these exist so a run can be nudged without waiting a day.
  */
 
 const RUN_BATCH = 20;
+const RECHECK_BATCH = 25;
 
 export async function GET() {
   try {
@@ -41,6 +44,14 @@ export async function POST(req: NextRequest) {
         { ok: false, error: 'Too many requests', code: 'rate_limited' },
         { status: 429, headers: rateLimitHeaders(rl) }
       );
+    }
+    const action = req.nextUrl.searchParams.get('action') || 'match';
+    if (action === 'recheck') {
+      const rechecked = await recheckLinkedLines({ limit: RECHECK_BATCH });
+      return NextResponse.json({ ok: true, recheck: rechecked, status: await mshLinkStatus() });
+    }
+    if (action !== 'match') {
+      return NextResponse.json({ ok: false, error: 'Unknown action' }, { status: 400 });
     }
     const outcome = await matchUnlinkedLines({ limit: RUN_BATCH });
     return NextResponse.json({ ok: true, ...outcome, status: await mshLinkStatus() });
