@@ -201,6 +201,34 @@ export async function mshSearchMedicines(
 }
 
 /**
+ * Fetch one catalog document by id. `ok: true` with no item means the id is not in
+ * the catalog (the caller decides what that means); `ok: false` means the API failed
+ * and nothing should be concluded from it.
+ */
+export async function mshGetMedicine(
+  id: string
+): Promise<{ ok: boolean; item?: MshMedicine; error?: string }> {
+  const clean = (id || '').trim();
+  if (!clean) return { ok: false, error: 'missing id' };
+  try {
+    const res = await mshFetch(
+      `${baseUrl()}/v1/databases/${encodeURIComponent(
+        databaseId()
+      )}/collections/medicines/documents/${encodeURIComponent(clean)}`
+    );
+    if (res.status === 404) return { ok: true };
+    if (!res.ok) return { ok: false, error: `catalog ${res.status}` };
+    const doc = (await res.json()) as MshDoc;
+    return { ok: true, item: toMedicine(doc) };
+  } catch (e: unknown) {
+    return {
+      ok: false,
+      error: e instanceof Error ? `catalog unreachable: ${e.message}` : 'catalog unreachable',
+    };
+  }
+}
+
+/**
  * Cost estimate. The public catalog carries no prices, so this reports the
  * matched catalog ids and leaves the money to the Egyptian drug database
  * (which intake uses first) or, for a payer, to a pharmacy quote.
