@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { processNewResponses } from '@/lib/processor';
 import { syncApprovedToPrograms } from '@/lib/syncApprovedToPrograms';
+import { matchUnlinkedLines } from '@/lib/mshMatch';
 import { softStep, pipelineResult, jsonError } from '@/lib/errors';
 
 export const dynamic = 'force-dynamic';
@@ -51,12 +52,27 @@ async function run(req: NextRequest) {
       sync: syncStep,
     });
 
+    // Link new program lines to catalog ids. Runs after the sync so freshly created
+    // lines are covered in the same pass; a catalog outage must not fail the cron.
+    const matchStep = process.env.DATABASE_URL
+      ? await softStep('msh_match', () => matchUnlinkedLines({ limit: 40 }), {
+          optional: true,
+        })
+      : {
+          ok: false as const,
+          error: 'DATABASE_URL not set',
+          code: 'missing_env' as const,
+          soft: true,
+          skipped: true,
+        };
+
     return NextResponse.json(
       {
         ok: pipe.ok,
         partial: pipe.partial,
         process: processStep.ok ? processStep.data : null,
         sync: syncStep.ok ? syncStep.data : null,
+        msh_match: matchStep.ok ? matchStep.data : null,
         errors: pipe.errors,
       },
       { status: pipe.ok ? 200 : 500 }
