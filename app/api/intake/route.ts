@@ -6,6 +6,7 @@ import {
   type IntakeMedLine,
 } from '@/lib/intake';
 import { mshSearchMedicines, mshEstimateCost } from '@/lib/msh';
+import { mergeSearchResults } from '@/lib/mshMatch';
 import {
   estimateEgyptianCost,
   searchEgyptianDrugs,
@@ -83,29 +84,35 @@ export async function POST(req: NextRequest) {
     if (action === 'search_med') {
       const q = String(body.q || '');
       const limit = Number(body.limit) || 8;
-      const eg = await searchEgyptianDrugs(q, limit);
-      if (eg.ok && eg.items.length) {
-        return NextResponse.json({
-          ok: true,
-          items: eg.items.map((it) => ({
-            name_en: it.name_en,
-            name_ar: it.name_ar,
-            scientific_name: it.scientific_name,
-            manufacturer: it.manufacturer,
-            price_egp: it.price_egp,
-            drug_class: it.drug_class,
-            route: it.route,
-            source: it.source,
-          })),
-          source: 'egyptian-drug-database',
-          catalog_size: eg.total,
-        });
-      }
-      const msh = await mshSearchMedicines(q, limit);
+      // Both catalogs answer, then one ranked list goes back. MedS Hub leads where its
+      // match is strong, the local Egyptian database fills the rest, and nothing the
+      // local database used to return is dropped.
+      const [eg, msh] = await Promise.all([
+        searchEgyptianDrugs(q, limit).catch((e: unknown) => ({
+          ok: false,
+          items: [] as { name_en?: string }[],
+          error: e instanceof Error ? e.message : 'egyptian catalog failed',
+        })),
+        mshSearchMedicines(q, limit).catch((e: unknown) => ({
+          ok: false,
+          items: [],
+          error: e instanceof Error ? e.message : 'MedS Hub catalog failed',
+        })),
+      ]);
+      const merged = mergeSearchResults(
+        q,
+        (eg.items || []) as unknown as Record<string, unknown>[],
+        msh.items || [],
+        limit
+      );
       return NextResponse.json({
-        ...msh,
-        source: msh.items.length ? 'msh' : eg.error ? 'none' : 'egyptian-drug-database',
+        ok: merged.items.length > 0 || eg.ok || msh.ok,
+        items: merged.items,
+        source: merged.source,
+        counts: merged.counts,
+        catalog_size: (eg as { total?: number }).total,
         egyptian_error: eg.error,
+        msh_error: msh.error,
       });
     }
 
