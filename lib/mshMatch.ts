@@ -48,11 +48,18 @@ const FORM_WORDS = new Set([
 ]);
 
 function tokens(s: string): string[] {
-  return norm(s)
-    .split(' ')
-    .filter((t) => t.length >= 2 && !FORM_WORDS.has(t))
-    // "850mg" and "850" must compare equal: keep the leading number only.
-    .map((t) => (/^\d/.test(t) ? t.replace(/^(\d+(?:\.\d+)?).*$/, '$1') : t));
+  // Numbers are read before punctuation is stripped, so "12.5" stays one token and a
+  // single-digit strength ("ELIQUIS 5 MG") is not dropped for being one character.
+  const out: string[] = [];
+  for (const m of s.toLowerCase().matchAll(/(\d+(?:\.\d+)?)|(\p{L}+)/gu)) {
+    if (m[1]) {
+      out.push(m[1]);
+      continue;
+    }
+    const word = m[2];
+    if (word.length >= 2 && !FORM_WORDS.has(word)) out.push(word);
+  }
+  return out;
 }
 
 function digitsOf(s: string): string[] {
@@ -73,16 +80,21 @@ export function matchScore(query: string, candidate: string): number {
   if (!q.length || !c) return 0;
   if (c === norm(query)) return 1;
 
+  // Numbers compare against the candidate's numbers, not its text: the normalized text
+  // splits "12.5" into "12 5", so a substring test would reject a correct match.
+  const present = new Set(digitsOf(candidate));
   let hits = 0;
-  for (const token of q) if (c.includes(token)) hits++;
+  for (const token of q) {
+    if (/^\d/.test(token)) {
+      if (present.has(token)) hits++;
+    } else if (c.includes(token)) {
+      hits++;
+    }
+  }
   const partial = Math.min(0.5, hits / q.length);
 
   const wanted = q.filter((t) => /^\d/.test(t));
-  if (wanted.length) {
-    const present = new Set(digitsOf(candidate));
-    if (wanted.some((n) => !present.has(n))) return partial;
-  }
-
+  if (wanted.length && wanted.some((n) => !present.has(n))) return partial;
   if (hits < q.length) return partial;
 
   const leads = c.startsWith(q[0]) ? 0.25 : 0;
