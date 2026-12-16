@@ -30,6 +30,8 @@ const PUBLIC_EXACT = new Set([
 
 const PUBLIC_PREFIXES = [
   '/api/health',
+  // Catalog link status and a bounded backfill: aggregate counts only, no patient data.
+  '/api/catalog/msh-match',
   '/api/auth/',
   '/api/request-status',
   '/api/employee/',
