@@ -107,12 +107,55 @@ function searchParams(attribute: string, value: string, limit: number): URLSearc
     'queries[]',
     JSON.stringify({ method: 'search', attribute, values: [value] })
   );
+  // The catalog's search_score is a record-quality score, not a relevance score, but
+  // ordering by it beats insertion order and keeps results stable between calls.
+  params.append(
+    'queries[]',
+    JSON.stringify({ method: 'orderDesc', attribute: 'search_score' })
+  );
   return params;
+}
+
+function tokensOf(query: string): string[] {
+  return query
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+}
+
+/**
+ * The catalog's fulltext search ORs the words and prefix-matches only the last one, so
+ * a whole-phrase query matches far too much ("xarelto 15 mg 42" also matches
+ * "CYSTINOL 425 MG"). Rank the candidates by how much of the query the name actually
+ * carries, with a bonus when the name leads with the first word.
+ */
+function rank(items: MshMedicine[], query: string): MshMedicine[] {
+  const tokens = tokensOf(query);
+  if (tokens.length < 2) return items;
+  const scored = items.map((item) => {
+    const name = `${item.name_en ?? ''} ${item.name_ar ?? ''}`.toLowerCase();
+    let hits = 0;
+    for (const token of tokens) if (name.includes(token)) hits++;
+    const leads = name.trimStart().startsWith(tokens[0]) ? 0.5 : 0;
+    return { item, score: hits / tokens.length + leads };
+  });
+  return scored
+    .filter((s) => s.score >= 0.5)
+    .sort((a, b) => b.score - a.score)
+    .map((s) => s.item);
 }
 
 /**
  * Search the catalog. Returns `ok: true` when the API answered, even with no
  * matches, so callers can tell "nothing found" apart from "catalog unreachable".
+ *
+ * Only the leading word goes to the API: a whole-phrase search over 85k documents
+ * ranks by quality score and can bury the exact product ("concor 5" returned
+ * "CIS-ATRACURE 5ML" and no CONCOR at all), and a prefix scan takes 3.5s. Searching
+ * the leading word uses the fulltext index, then the remaining words rank the
+ * candidates here.
  */
 export async function mshSearchMedicines(
   q: string,
@@ -121,35 +164,28 @@ export async function mshSearchMedicines(
   const query = (q || '').trim();
   if (!query) return { ok: true, items: [] };
   const cap = Math.min(Math.max(Math.trunc(limit) || 8, 1), MAX_LIMIT);
+  const fetchSize = Math.min(Math.max(cap * 3, cap), MAX_LIMIT);
 
   try {
-    // An 8-32 digit query is a barcode: the one exact identifier the catalog has.
-    if (/^\d{8,32}$/.test(query)) {
-      const params = new URLSearchParams();
-      params.set('limit', String(cap));
-      params.append(
-        'queries[]',
-        JSON.stringify({ method: 'equal', attribute: 'barcode', values: [query] })
-      );
-      const exact = await fetchDocuments(params);
-      if (exact.items.length) return { ok: true, items: exact.items };
-    }
+    const tokens = tokensOf(query);
+    const primary = tokens[0] ?? query;
 
     const [en, ar] = await Promise.all([
-      fetchDocuments(searchParams('name_en', query, cap)),
-      fetchDocuments(searchParams('name_ar', query, cap)),
+      fetchDocuments(searchParams('name_en', primary, fetchSize)),
+      fetchDocuments(searchParams('name_ar', primary, fetchSize)),
     ]);
 
     const seen = new Set<string>();
-    const items: MshMedicine[] = [];
+    const merged: MshMedicine[] = [];
     for (const item of [...en.items, ...ar.items]) {
       const key = item.id || `${item.name_en ?? ''}|${item.name_ar ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      items.push(item);
-      if (items.length >= cap) break;
+      merged.push(item);
     }
 
+    const ranked = rank(merged, query);
+    const items = (ranked.length ? ranked : merged).slice(0, cap);
     const error = en.error && ar.error ? en.error : undefined;
     return { ok: !error, items, error };
   } catch (e: unknown) {
